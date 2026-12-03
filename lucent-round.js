@@ -519,7 +519,9 @@
   function startSession() {
     var existing = liveSession();
     if (existing) return;
-    setLive({ startedAt: Date.now(), samples: [], stepsBase: null, steps: 0 });
+    var live = { startedAt: Date.now(), samples: [], stepsBase: null, steps: 0 };
+    if (root.LucentDream) Object.assign(live, root.LucentDream.liveDefaults(live.startedAt));
+    setLive(live);
     lastSampleAt = 0;
     ensureStream();
     pollSteps();
@@ -554,9 +556,10 @@
       loadEstimated: stats.loadEstimated || stats.samples < 8,
       source: "live",
     };
+    if (root.LucentDream) session = root.LucentDream.complete(live, session, rest, max);
     var store = loadStore();
     store.live = null;
-    store.sessions = [session].concat(store.sessions || []).slice(0, 40);
+    store.sessions = [session].concat(store.sessions || []).slice(0, 80);
     store.highlight = session.id;
     saveStore(store);
     root.__lucentTennisLive = false;
@@ -647,6 +650,8 @@
 
   function render() {
     if (!host) return;
+    var liveNow = liveSession();
+    if (liveNow && root.LucentDream && root.LucentDream.tickLive(liveNow)) setLive(liveNow);
     var active = root.document && root.document.activeElement;
     if (active && host.contains(active) && /^(INPUT|SELECT|TEXTAREA)$/.test(active.tagName)) return;
     var data = bridge();
@@ -657,6 +662,10 @@
     var store = loadStore();
     var rest = restingFor(profile, today);
     var max = maxHrFor(profile);
+    if (store.screen === "history" && root.LucentDream) {
+      host.innerHTML = '<div class="lr">' + root.LucentDream.historyHtml(store.sessions || []) + "</div>";
+      return;
+    }
     var html = "";
 
     if (live) {
@@ -675,6 +684,7 @@
           '<div><div class="lr-muted">Steps</div><div class="lr-steps">' + (live.steps || 0).toLocaleString() + "</div></div>" +
         "</div>" +
         '<p class="lr-note">' + esc(mode) + ". Timer keeps running if the screen dims. Realtime heart rate resumes when Bluefy wakes the page.</p>" +
+        (root.LucentDream ? root.LucentDream.liveHtml(live) : "") +
         '<button type="button" class="lr-btn lr-stop" data-act="stop">Stop</button>' +
       "</section>";
     } else {
@@ -739,6 +749,10 @@
       '<ul class="lr-reasons">' + ready.reasons.map(function (reason) { return "<li>" + esc(reason) + "</li>"; }).join("") + "</ul>" +
       (ready.usingDefaultAge ? '<p class="lr-note">Zones still use the age-32 default until you save a profile.</p>' : "") +
     "</section>";
+    if (!live && root.LucentDream) {
+      var sleepHours = today && today.sleep && Number.isFinite(today.sleep.asleepHours) ? today.sleep.asleepHours : null;
+      html += root.LucentDream.planHtml(ready, store.sessions || [], sleepHours);
+    }
 
     html += '<section class="lr-card" data-shot="trends"><div class="lr-kicker">Last 7 days</div><div class="lr-trends">';
     trends(days).forEach(function (row) {
@@ -754,7 +768,7 @@
       sessions.slice(0, 6).forEach(function (session) {
         var highlight = store.highlight === session.id ? " lr-highlight" : "";
         html += '<article class="lr-session' + highlight + '">' +
-          '<h3>' + (session.source === "tagged" ? "Tagged from history" : "Match") + "</h3>" +
+          '<h3>' + esc(root.LucentDream ? root.LucentDream.kindLabel(session.kind) : (session.source === "tagged" ? "Tagged from history" : "Match")) + (session.opponent ? " · " + esc(session.opponent) : "") + "</h3>" +
           '<p class="lr-note">' + esc(when(session.startedAt)) + "</p>" +
           '<div class="lr-stats">' +
             stat("Duration", clock(session.durationMs)) +
@@ -765,12 +779,14 @@
             stat("Load", Number.isFinite(session.load) ? session.load.toFixed(1) : "—", session.loadEstimated ? "est." : "") +
           "</div>" +
           '<p class="lr-note">' + esc(zoneLine(session.zones)) + (session.distanceEstimated ? " · distance est." : "") + "</p>" +
+          (root.LucentDream && store.highlight === session.id ? root.LucentDream.sessionExtra(session) : "") +
         "</article>";
       });
       html += "</section>";
     }
 
     host.innerHTML = '<div class="lr">' + html + "</div>";
+    if (root.LucentDream && root.LucentDream.paintShares) root.LucentDream.paintShares(host);
   }
 
   function stat(label, value, unit) {
@@ -781,6 +797,10 @@
     var button = event.target.closest ? event.target.closest("[data-act]") : null;
     if (!button || !host || !host.contains(button)) return;
     var act = button.getAttribute("data-act");
+    if (root.LucentDream && root.LucentDream.handle(act, button)) {
+      render();
+      return;
+    }
     if (act === "start") startSession();
     else if (act === "stop") finishSession();
     else if (act === "skip-profile") {
@@ -910,5 +930,6 @@
     maxHrFor: maxHrFor,
     strainFromTrimp: strainFromTrimp,
     formatDelta: formatDelta,
+    refresh: render,
   };
 })(typeof globalThis !== "undefined" ? globalThis : this);
